@@ -11,3 +11,6 @@ captures/
 .cxx/
 
 !releases/*.apk
+
+# Downloaded model weights (see models/MODELS.md)
+models/*.gguf
