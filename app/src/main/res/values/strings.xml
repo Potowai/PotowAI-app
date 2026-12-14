@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LocalAssistant</string>
+    <string name="accessibility_description">Lets the assistant read the current screen controls and tap or type on your spoken request. Used only when you invoke the assistant.</string>
+</resources>

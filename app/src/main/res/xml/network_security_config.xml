@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Phase 1: cleartext is allowed ONLY to loopback endpoints
+  (llama-server on 127.0.0.1:8080, whisper.cpp on 127.0.0.1:8081).
+  All other traffic stays cleartext-forbidden.
+-->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>
