@@ -6,17 +6,17 @@ plugins {
 }
 
 android {
-    namespace = "com.assistant"
+    namespace = "com.assistant.potowai"
     // Android 15 (API 35) target per spec. compileSdk 35 requires the
     // android-35 platform installed via sdkmanager.
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.assistant.localassistant"
+        applicationId = "com.assistant.potowai"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0-phase1"
+        versionCode = 2
+        versionName = "1.0.1-phase1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }

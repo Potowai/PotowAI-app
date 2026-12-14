@@ -1,4 +1,4 @@
-# LocalAssistant — 100% offline voice assistant (Android/Kotlin)
+# PotowAI — 100% offline voice assistant (Android/Kotlin)
 
 A merged architecture in one cohesive Kotlin app (target Android 15 / API 35, minSdk 26):
 
@@ -61,7 +61,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 1. Set as **Default digital assistant** (opens `ACTION_VOICE_INPUT_SETTINGS`).
 2. **Battery: ignore optimisations** — on HyperOS additionally set battery saver
    = *No restrictions*, allow *Display pop-up windows while running in the
-   background*, and enable autostart for LocalAssistant.
+   background*, and enable autostart for PotowAI.
 3. Grant runtime permissions: mic, contacts, SMS, phone, calendar (read/write), notifications.
 4. Enable **Notification access** (read/reply notifications) and the
    **Accessibility service** (only needed for `ui_automate` screen control).
@@ -112,8 +112,8 @@ type-coercing argument accessors, 10-turn history window, tool schemas kept ters
 ## File tree
 
 ```
-app/src/main/java/com/assistant/
-  LocalAssistantApp.kt            Application + DI root
+app/src/main/java/com/assistant/potowai/
+  PotowAIApp.kt            Application + DI root
   MainActivity.kt                 Assistant / Readiness / Settings tabs
   di/AppContainer.kt              Manual DI (providers, registry, gate, engines)
   data/SettingsRepository.kt      Endpoints/models/engine prefs (StateFlow)

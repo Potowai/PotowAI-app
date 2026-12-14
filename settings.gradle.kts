@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "LocalAssistant"
+rootProject.name = "PotowAI"
 include(":app")
