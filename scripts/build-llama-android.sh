@@ -7,6 +7,9 @@
 # against Android bionic with the NDK linker (lld) into ONE shared library
 # exporting only the JNI entry point. app/src/main/cpp/glibc_stubs.c covers
 # the handful of glibc-only symbols libstdc++ references.
+# IMPORTANT: -ftls-model=global-dynamic is mandatory on every object — the
+# default initial-exec TLS model makes Android's linker refuse dlopen with
+# 'TLS symbol "(null)" ... using IE access model' (seen on device v1.1.0).
 #
 # Requires: host gcc/g++ (aarch64 Linux), cmake, ninja, Android NDK r27.
 # The committed .so means normal APK builds do NOT need this script.
@@ -25,7 +28,10 @@ if [ ! -d "$BUILD/.git" ]; then
 fi
 
 cmake -G Ninja -S "$BUILD" -B "$BUILD/build-static" \
-  -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+  -DCMAKE_C_FLAGS="-ftls-model=global-dynamic" \
+  -DCMAKE_CXX_FLAGS="-ftls-model=global-dynamic" \
+  -DBUILD_SHARED_LIBS=OFF \
   -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF \
   -DLLAMA_BUILD_TOOLS=OFF -DGGML_NATIVE=OFF -DGGML_CPU=ON -DGGML_OPENMP=OFF \
   -DGGML_BACKEND_DL=OFF
@@ -36,10 +42,10 @@ trap 'rm -rf "$WORK"' EXIT
 printf '{\n  global:\n    Java_*;\n  local:\n    *;\n};\n' > "$WORK/hide.map"
 
 JH="$(dirname "$(dirname "$(readlink -f "$(which javac)")")")/include"
-g++ -O2 -std=c++17 -fPIC -fvisibility=hidden -Wno-deprecated-declarations \
+g++ -O2 -std=c++17 -fPIC -ftls-model=global-dynamic -fvisibility=hidden -Wno-deprecated-declarations \
   -I"$JH" -I"$JH/linux" -I"$BUILD/include" -I"$BUILD/ggml/include" \
   -c "$ROOT/app/src/main/cpp/jni_bridge.cpp" -o "$WORK/jni_bridge.o"
-gcc -O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fPIC \
+gcc -O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fPIC -ftls-model=global-dynamic \
   -c "$ROOT/app/src/main/cpp/glibc_stubs.c" -o "$WORK/glibc_stubs.o"
 
 LIBSTDCXX="$(gcc -print-file-name=libstdc++.a)"

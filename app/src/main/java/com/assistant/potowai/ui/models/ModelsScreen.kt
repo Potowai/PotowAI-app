@@ -170,21 +170,30 @@ private fun ModelCard(
             if (failed && error != null) {
                 Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                when {
-                    downloading -> OutlinedButton(onClick = onCancel) { Text("Cancel") }
-                    installed -> {
-                        Icon(Icons.Filled.CheckCircle, contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary)
-                        Button(onClick = onTestEngine) { Text("Test engine") }
-                        OutlinedButton(onClick = { onVerify(scope) }) { Text("Verify file") }
-                        OutlinedButton(onClick = onDelete) {
-                            Icon(Icons.Filled.Delete, contentDescription = "Delete model")
-                            Spacer(Modifier.padding(horizontal = 2.dp))
-                            Text("Delete")
-                        }
+            if (downloading) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onCancel) { Text("Cancel") }
+                }
+            } else if (installed) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.CheckCircle, contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary)
+                    Button(onClick = onTestEngine) { Text("Test engine") }
+                    OutlinedButton(onClick = { onVerify(scope) }) { Text("Verify file") }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = onDelete) {
+                        Icon(Icons.Filled.Delete, contentDescription = "Delete model")
+                        Spacer(Modifier.padding(horizontal = 2.dp))
+                        Text("Delete")
                     }
-                    else -> Button(onClick = onDownload) {
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = onDownload) {
                         Icon(Icons.Filled.Download, contentDescription = null)
                         Spacer(Modifier.padding(horizontal = 2.dp))
                         Text(if (failed) "Retry download" else "Download in PotowAI")
