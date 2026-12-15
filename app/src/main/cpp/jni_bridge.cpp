@@ -21,6 +21,7 @@
 #include <vector>
 #include <cstring>
 #include <cstdlib>
+#include <exception>
 
 #include "llama.h"
 
@@ -361,10 +362,16 @@ Java_com_assistant_potowai_inference_EmbeddedLlamaNative_nativeChat(
     }
 
     std::string result;
-    {
+    try {
         std::lock_guard<std::mutex> lock(g_mutex);
         int32_t capped = maxTokens <= 0 ? 512 : (maxTokens > 2048 ? 2048 : maxTokens);
         result = runChat(path, messages, tools, capped, temperature);
+    } catch (const std::exception & e) {
+        // Never let a C++ exception cross the JNI boundary (crash): report
+        // its exact message so the app's Test engine can show it.
+        result = std::string("ERROR: C++ exception during inference: ") + e.what();
+    } catch (...) {
+        result = "ERROR: unknown C++ exception during inference";
     }
     return env->NewStringUTF(result.c_str());
 }

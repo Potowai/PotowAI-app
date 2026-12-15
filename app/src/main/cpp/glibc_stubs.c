@@ -26,6 +26,26 @@
 
 extern int *__errno(void);
 
+/* Bionic public locale functions, called by their plain names via asm
+ * aliases (host glibc headers would otherwise redirect these calls to
+ * the __-prefixed glibc internal symbols we are stubbing). */
+extern locale_t plain_newlocale(int, const char *, locale_t) __asm__("newlocale");
+extern locale_t plain_duplocale(locale_t) __asm__("duplocale");
+extern void plain_freelocale(locale_t) __asm__("freelocale");
+extern locale_t plain_uselocale(locale_t) __asm__("uselocale");
+extern int plain_strcoll_l(const char *, const char *, locale_t) __asm__("strcoll_l");
+extern size_t plain_strftime_l(char *, size_t, const char *, const struct tm *, locale_t) __asm__("strftime_l");
+extern size_t plain_strxfrm_l(char *, const char *, size_t, locale_t) __asm__("strxfrm_l");
+extern double plain_strtod_l(const char *, char **, locale_t) __asm__("strtod_l");
+extern float plain_strtof_l(const char *, char **, locale_t) __asm__("strtof_l");
+extern int plain_wcscoll_l(const wchar_t *, const wchar_t *, locale_t) __asm__("wcscoll_l");
+extern size_t plain_wcsxfrm_l(wchar_t *, const wchar_t *, size_t, locale_t) __asm__("wcsxfrm_l");
+extern int plain_iswctype_l(wint_t, wctype_t, locale_t) __asm__("iswctype_l");
+extern wctype_t plain_wctype_l(const char *, locale_t) __asm__("wctype_l");
+extern wint_t plain_towlower_l(wint_t, locale_t) __asm__("towlower_l");
+extern wint_t plain_towupper_l(wint_t, locale_t) __asm__("towupper_l");
+extern char *plain_nl_langinfo_l(int, locale_t) __asm__("nl_langinfo_l");
+
 int *__errno_location(void) { return __errno(); }
 
 unsigned long __getauxval(unsigned long type) {
@@ -43,34 +63,27 @@ long __isoc23_strtol(const char *s, char **e, int b) { return plain_strtol(s, e,
 int __libc_single_threaded = 0;
 
 char *__nl_langinfo_l(int item, locale_t locale) {
-    (void) item; (void) locale;
-    static char empty[] = "";
-    return empty;
+    return plain_nl_langinfo_l(item, locale);
 }
 
 int __strcoll_l(const char *a, const char *b, locale_t l) {
-    (void) l;
-    return strcoll(a, b);
+    return plain_strcoll_l(a, b, l);
 }
 
 size_t __strftime_l(char *buf, size_t max, const char *fmt, const struct tm *tm, locale_t l) {
-    (void) l;
-    return strftime(buf, max, fmt, tm);
+    return plain_strftime_l(buf, max, fmt, tm, l);
 }
 
 size_t __strxfrm_l(char *dest, const char *src, size_t n, locale_t l) {
-    (void) l;
-    return strxfrm(dest, src, n);
+    return plain_strxfrm_l(dest, src, n, l);
 }
 
 locale_t __uselocale(locale_t nl) {
-    (void) nl; /* paired no-op: the _l forwards above use the C locale */
-    return (locale_t) 0;
+    return plain_uselocale(nl);
 }
 
 int __wcscoll_l(const wchar_t *a, const wchar_t *b, locale_t l) {
-    (void) l;
-    return wcscoll(a, b);
+    return plain_wcscoll_l(a, b, l);
 }
 
 size_t __wcsftime_l(wchar_t *buf, size_t max, const wchar_t *fmt, const struct tm *tm, locale_t l) {
@@ -79,8 +92,7 @@ size_t __wcsftime_l(wchar_t *buf, size_t max, const wchar_t *fmt, const struct t
 }
 
 size_t __wcsxfrm_l(wchar_t *dest, const wchar_t *src, size_t n, locale_t l) {
-    (void) l;
-    return wcsxfrm(dest, src, n);
+    return plain_wcsxfrm_l(dest, src, n, l);
 }
 
 wchar_t *__wmemcpy_chk(wchar_t *d, const wchar_t *s, size_t n, size_t bos) {
@@ -93,11 +105,100 @@ wchar_t *__wmemset_chk(wchar_t *d, wchar_t c, size_t n, size_t bos) {
     return wmemset(d, c, n);
 }
 
-struct dl_find_object;
+/*
+ * Real _dl_find_object via dl_iterate_phdr (bionic has no _dl_find_object;
+ * host libgcc_eh needs it to locate PT_GNU_EH_FRAME when unwinding C++
+ * exceptions through this .so — returning failure here made the unwinder
+ * abort the process on the first thrown exception, seen on device).
+ * Fills the glibc struct dl_find_object layout with a bionic-compatible
+ * link_map (l_addr, l_name, l_ld, l_next, l_prev).
+ */
+struct fake_link_map {
+    unsigned long l_addr;
+    char *l_name;
+    void *l_ld;
+    struct fake_link_map *l_next;
+    struct fake_link_map *l_prev;
+};
 
-int _dl_find_object(struct dl_find_object *result, void *address) {
-    (void) result; (void) address;
-    return -1; /* libgcc unwind falls back to dl_iterate_phdr */
+struct dl_find_object_out {
+    unsigned long flags;
+    void *addr;
+    const char *soname;
+    const char *path;
+    struct fake_link_map *link_map;
+};
+
+struct phdr_like {
+    unsigned int p_type;
+    unsigned int p_flags;
+    unsigned long p_offset;
+    unsigned long p_vaddr;
+    unsigned long p_paddr;
+    unsigned long p_filesz;
+    unsigned long p_memsz;
+    unsigned long p_align;
+};
+
+struct phdr_info_like {
+    unsigned long dlpi_addr;
+    const char *dlpi_name;
+    const struct phdr_like *dlpi_phdr;
+    unsigned short dlpi_phnum;
+};
+
+extern int plain_dl_iterate_phdr(int (*)(void *, void *, void *), void *) __asm__("dl_iterate_phdr");
+
+static __thread struct fake_link_map tl_link_map;
+
+struct find_ctx {
+    void *target;
+    struct dl_find_object_out *out;
+    int found;
+};
+
+static int find_object_cb(void *info_ptr, void *size_ptr, void *data_ptr) {
+    (void) size_ptr;
+    struct phdr_info_like *info = (struct phdr_info_like *) info_ptr;
+    struct find_ctx *ctx = (struct find_ctx *) data_ptr;
+    unsigned long target = (unsigned long) ctx->target;
+    for (int i = 0; i < info->dlpi_phnum; i++) {
+        const struct phdr_like *ph = &info->dlpi_phdr[i];
+        if (ph->p_type != 1 /* PT_LOAD */) continue;
+        unsigned long start = info->dlpi_addr + ph->p_vaddr;
+        if (target >= start && target < start + ph->p_memsz) {
+            tl_link_map.l_addr = info->dlpi_addr;
+            tl_link_map.l_name = (char *) info->dlpi_name;
+            tl_link_map.l_ld = NULL;
+            tl_link_map.l_next = NULL;
+            tl_link_map.l_prev = NULL;
+            for (int j = 0; j < info->dlpi_phnum; j++) {
+                if (info->dlpi_phdr[j].p_type == 2 /* PT_DYNAMIC */) {
+                    tl_link_map.l_ld = (void *) (info->dlpi_addr + info->dlpi_phdr[j].p_vaddr);
+                    break;
+                }
+            }
+            const char *name = info->dlpi_name ? info->dlpi_name : "";
+            const char *slash = strrchr(name, '/');
+            ctx->out->flags = 0;
+            ctx->out->addr = (void *) info->dlpi_addr;
+            ctx->out->soname = slash ? slash + 1 : name;
+            ctx->out->path = name;
+            ctx->out->link_map = &tl_link_map;
+            ctx->found = 1;
+            return 1; /* stop iteration */
+        }
+    }
+    return 0;
+}
+
+int _dl_find_object(void *result_ptr, void *address) {
+    struct find_ctx ctx;
+    ctx.target = address;
+    ctx.out = (struct dl_find_object_out *) result_ptr;
+    ctx.found = 0;
+    plain_dl_iterate_phdr(find_object_cb, &ctx);
+    return ctx.found ? 0 : -1;
 }
 
 char *bind_textdomain_codeset(const char *domain, const char *codeset) {
@@ -126,19 +227,17 @@ char *secure_getenv(const char *name) {
 
 /* --- round 2: locale / iconv / fortify helpers used by libstdc++ --- */
 
-locale_t __duplocale(locale_t l) { return l; }
+locale_t __duplocale(locale_t l) { return plain_duplocale(l); }
 
 int __freelocale(locale_t l) {
-    (void) l;
+    plain_freelocale(l);
     return 0;
 }
 
 locale_t __newlocale(int mask, const char *locale, locale_t base) {
-    (void) mask; (void) locale; (void) base;
-    /* The _l forwards below ignore the handle (C locale throughout), and
-       llama/ggml never construct named std::locale facets that would
-       dereference it. Returning NULL keeps that contract consistent. */
-    return (locale_t) 0;
+    /* Real bionic locale: returning NULL here made libstdc++ throw
+       (std::runtime_error) when initializing the classic locale. */
+    return plain_newlocale(mask, locale, base);
 }
 
 int __fprintf_chk(FILE *f, int flag, const char *fmt, ...) {
@@ -168,8 +267,7 @@ extern unsigned long plain_strtoul(const char *, char **, int) __asm__("strtoul"
 unsigned long __isoc23_strtoul(const char *s, char **e, int b) { return plain_strtoul(s, e, b); }
 
 int __iswctype_l(wint_t wc, wctype_t type, locale_t l) {
-    (void) l;
-    return iswctype(wc, type);
+    return plain_iswctype_l(wc, type, l);
 }
 
 size_t __mbsrtowcs_chk(wchar_t *dst, const char **src, size_t len, mbstate_t *ps, size_t bos) {
@@ -178,28 +276,23 @@ size_t __mbsrtowcs_chk(wchar_t *dst, const char **src, size_t len, mbstate_t *ps
 }
 
 double __strtod_l(const char *s, char **e, locale_t l) {
-    (void) l;
-    return strtod(s, e);
+    return plain_strtod_l(s, e, l);
 }
 
 float __strtof_l(const char *s, char **e, locale_t l) {
-    (void) l;
-    return strtof(s, e);
+    return plain_strtof_l(s, e, l);
 }
 
 wint_t __towlower_l(wint_t wc, locale_t l) {
-    (void) l;
-    return towlower(wc);
+    return plain_towlower_l(wc, l);
 }
 
 wint_t __towupper_l(wint_t wc, locale_t l) {
-    (void) l;
-    return towupper(wc);
+    return plain_towupper_l(wc, l);
 }
 
 wctype_t __wctype_l(const char *name, locale_t l) {
-    (void) l;
-    return wctype(name);
+    return plain_wctype_l(name, l);
 }
 
 int backtrace(void **buffer, int size) {
