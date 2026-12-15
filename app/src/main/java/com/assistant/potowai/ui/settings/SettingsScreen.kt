@@ -57,7 +57,8 @@ fun SettingsScreen(viewModel: AssistantViewModel, modifier: Modifier = Modifier)
     ) {
         Text("Settings", style = MaterialTheme.typography.headlineSmall)
         Text(
-            "All endpoints are loopback (127.0.0.1). Changes apply immediately.",
+            "Primary engine: embedded llama.cpp inside PotowAI (Models tab — download a model there, nothing else to install). " +
+                "The loopback endpoints below are only a fallback if you also run llama-server yourself. Changes apply immediately.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

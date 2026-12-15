@@ -28,7 +28,14 @@ SHA-256 (verified byte-for-byte against Hugging Face's recorded hashes, GGUF mag
 - Qwen3.5-4B's GGUF repo is multimodal — you only need the main `.gguf` above for text/tools
   (skip `mmproj-*.gguf`; don't pass `--mmproj`).
 
-## Run them on the phone (Termux)
+## Install them (inside PotowAI — preferred, nothing else needed)
+
+Open the app → **Models** tab → **Download in PotowAI** for a tier. The app
+downloads the file, verifies the SHA-256 above, and stores it in its own
+storage; the embedded engine then runs it 100% offline. (Internet is only
+needed for this one-time download.)
+
+## Run them on the phone (Termux, optional fallback)
 
 Copy the files over first (`adb push models/*.gguf /sdcard/Download/` then in Termux
 `mkdir -p ~/models && cp ~/storage/downloads/*.gguf ~/models/`, or USB-copy), install

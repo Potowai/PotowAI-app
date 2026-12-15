@@ -12,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import com.assistant.potowai.PotowAIApp
 import com.assistant.potowai.agent.AgentStep
 import com.assistant.potowai.agent.PendingConfirmation
+import com.assistant.potowai.inference.ModelEntry
 import com.assistant.potowai.voice.SttException
 import com.assistant.potowai.voice.WakeWordService
 import kotlinx.coroutines.Job
@@ -52,6 +53,23 @@ class AssistantViewModel(app: PotowAIApp) : ViewModel() {
     val state: StateFlow<AssistantUiState> = _state.asStateFlow()
 
     val settings = container.settings
+
+    /** In-app AI installer (Models tab). */
+    val modelStore = container.modelStore
+
+    fun downloadModel(entry: ModelEntry) {
+        modelStore.downloadAsync(entry)
+        _state.update { it.copy(status = "Downloading ${entry.displayName} into PotowAI…") }
+    }
+
+    fun cancelModelDownload(entry: ModelEntry) {
+        modelStore.cancelDownload(entry)
+    }
+
+    fun deleteModel(entry: ModelEntry) {
+        modelStore.delete(entry)
+        _state.update { it.copy(status = "Deleted ${entry.displayName}") }
+    }
 
     private var turnJob: Job? = null
     private var speakJob: Job? = null

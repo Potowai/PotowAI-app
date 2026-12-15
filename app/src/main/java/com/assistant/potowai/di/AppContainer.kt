@@ -9,6 +9,8 @@ import com.assistant.potowai.agent.ToolRegistry
 import com.assistant.potowai.data.SettingsRepository
 import com.assistant.potowai.inference.EmbeddedLlamaJniProvider
 import com.assistant.potowai.inference.LocalHttpLlmProvider
+import com.assistant.potowai.inference.ModelStore
+import com.assistant.potowai.inference.ModelTier
 import com.assistant.potowai.inference.TieredLlmRouter
 import com.assistant.potowai.tools.CalendarTool
 import com.assistant.potowai.tools.ContactResolver
@@ -30,7 +32,6 @@ import com.assistant.potowai.voice.HttpWhisperSttEngine
 import com.assistant.potowai.voice.SttEngine
 import com.assistant.potowai.voice.TtsEngine
 import com.assistant.potowai.voice.WakeWordDetector
-import java.io.File
 
 /**
  * Manual DI container (spec allows Hilt or manual). Singletons wired once in
@@ -57,26 +58,29 @@ class AppContainer(context: Context) {
         providerName = "http-complex",
     )
 
-    /** Phase 2 provider — unavailable (throws) until the JNI lib + GGUF exist. */
-    val embeddedLlm: EmbeddedLlamaJniProvider = EmbeddedLlamaJniProvider(
-        modelPathProvider = {
-            listOf("fast.gguf", "complex.gguf", "model.gguf")
-                .map { File(appContext.filesDir, "models/$it") }
-                .firstOrNull { it.exists() }
-        },
+    /** In-app model installer: GGUF files live in filesDir/models, downloaded from the Models tab. */
+    val modelStore: ModelStore = ModelStore(appContext)
+
+    /** Embedded fast-tier engine (LFM3-1.7B once installed from the Models tab). */
+    val embeddedFastLlm: EmbeddedLlamaJniProvider = EmbeddedLlamaJniProvider(
+        modelFileProvider = { modelStore.fileForTier(ModelTier.FAST) },
+        providerName = "embedded-fast",
+    )
+
+    /** Embedded complex-tier engine (Qwen3.5-4B once installed from the Models tab). */
+    val embeddedComplexLlm: EmbeddedLlamaJniProvider = EmbeddedLlamaJniProvider(
+        modelFileProvider = { modelStore.fileForTier(ModelTier.COMPLEX) },
+        providerName = "embedded-complex",
     )
 
     /**
-     * Effective router: prefers embedded JNI when it reports healthy,
-     * otherwise HTTP. The embedded provider throws LlmUnavailableException
-     * while Phase 2 is unbuilt, and TieredLlmRouter's fallback covers it —
-     * so wiring embedded *inside* the fast slot is safe. To keep Phase 1
-     * behaviour obvious in logs, fast slot = embedded wrapper that falls
-     * back to HTTP-fast on unavailability.
+     * Effective router: PotowAI itself is the server — embedded llama.cpp
+     * first (per tier), HTTP localhost (llama-server) only as fallback when
+     * the embedded model for that tier is not installed.
      */
     val llm: TieredLlmRouter = TieredLlmRouter(
-        fast = FallbackLlmProvider(primary = embeddedLlm, fallback = fastHttpLlm),
-        complex = complexHttpLlm,
+        fast = FallbackLlmProvider(primary = embeddedFastLlm, fallback = fastHttpLlm),
+        complex = FallbackLlmProvider(primary = embeddedComplexLlm, fallback = complexHttpLlm),
         fastModelProvider = { settings.fastModel.value },
         complexModelProvider = { settings.complexModel.value },
         routingEnabledProvider = { settings.tierRoutingEnabled.value },

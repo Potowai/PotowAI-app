@@ -4,9 +4,11 @@ A merged architecture in one cohesive Kotlin app (target Android 15 / API 35, mi
 
 1. **System overlay / default assistant** — `VoiceInteractionService` + session service,
    lock-screen assistant activity (`showWhenLocked` + `turnScreenOn`), wake-word foreground service.
-2. **Local inference** — Phase 1 talks to OpenAI-compatible servers on loopback
-   (`llama-server` + optional `whisper-server`); Phase 2 swaps in embedded llama.cpp JNI
-   and sherpa-onnx behind the same interfaces. Nothing ever leaves the device.
+2. **Local inference** — PotowAI itself is the server: an embedded llama.cpp engine
+   (JNI, arm64) runs GGUF models installed **from inside the app** (Models tab:
+   download → SHA-256 verify → `filesDir/models`). Nothing ever leaves the device
+   after that one-time download. An OpenAI-compatible HTTP provider
+   (`127.0.0.1` llama-server) remains only as a fallback.
 3. **Device-control agent** — bounded tool-calling loop (max 4 iterations) over a real
    Android tool registry with a confirmation gate for sensitive actions.
 
@@ -15,16 +17,21 @@ Wake word / assist gesture / power button
   -> AssistantActivity (lock-screen overlay, Compose)
   -> STT (Android offline recognizer  OR  http://127.0.0.1:8081 whisper)
   -> AgentLoop (device context + <1200-token tool schemas, temp 0.1)
-  -> TieredLlmRouter  FAST  (1.7-2B, commands/tools)  |  COMPLEX (4B, long/multi-step)
-       http://127.0.0.1:8080/v1/chat/completions  (Phase 1)
-       embedded llama.cpp JNI                     (Phase 2, same interface)
+  -> TieredLlmRouter  FAST  (LFM3-1.7B)  |  COMPLEX (Qwen3.5-4B)
+       embedded llama.cpp JNI in PotowAI  (primary, models from Models tab)
+       http://127.0.0.1:8080/v1/chat/completions  (fallback only)
   -> plain text  -> Offline TTS (barge-in supported)
   -> JSON tool_calls -> ConfirmationGate -> Android Tool Registry -> tool result -> LLM speaks
 ```
 
-## Phase 1 (working now): run the local servers
+## Running AI models — nothing external to install
 
-On the phone via Termux (Snapdragon 8 Elite) or over `adb forward`:
+Open the **Models** tab in PotowAI and download a tier (one-time, needs internet):
+the app fetches the GGUF from Hugging Face, verifies its SHA-256, and stores it
+in its own private storage. The embedded engine then runs it fully offline.
+See `models/MODELS.md` for the pinned mini-list and hashes.
+
+Optional fallback only — run llama-server yourself (Termux or `adb forward`):
 
 ```bash
 # LLM — fast tier (e.g. LFM3-1.7B / Gemma E2B GGUF). --jinja enables tool calling.
@@ -100,10 +107,14 @@ type-coercing argument accessors, 10-turn history window, tool schemas kept ters
   (pausing during calls/camera). True "hey assistant" spotting is Phase 2:
   drop a sherpa-onnx KWS / openWakeWord ONNX model behind `WakeWordDetector` —
   no other code changes. See `app/src/main/assets/models/README.md`.
-- **Embedded LLM is an interface + fallback in Phase 1.** `EmbeddedLlamaJniProvider`
-  loads `liblocalassistant_llama.so` when present and otherwise throws
-  `LlmUnavailableException`, which the router falls back to HTTP — it never
-  fabricates output. Phase 2 adds the NDK build (KleidiAI / Adreno OpenCL) and GGUFs.
+- **Embedded LLM is primary, but first-device verification is pending.**
+  `EmbeddedLlamaJniProvider` runs the bundled llama.cpp engine
+  (`libpotowai_llama.so`, source in `app/src/main/cpp/jni_bridge.cpp`, rebuild
+  with `scripts/build-llama-android.sh`) over models installed from the Models
+  tab. The identical bridge was smoke-tested on a host build (text + tool-call
+  JSON from LFM3-1.7B), but the arm64 Android .so still needs its first on-device
+  run. If the engine/model is unavailable it throws `LlmUnavailableException`
+  and the router falls back to HTTP localhost — it never fabricates output.
 - **STT** defaults to the framework recognizer with `EXTRA_PREFER_OFFLINE`
   (works with no server if an offline voice pack is installed); the whisper
   HTTP engine is fully implemented and chained as fallback either way.
@@ -119,8 +130,10 @@ app/src/main/java/com/assistant/potowai/
   data/SettingsRepository.kt      Endpoints/models/engine prefs (StateFlow)
   inference/
     LlmProvider.kt                ChatMessage / ToolCall / LlmProvider contract
-    LocalHttpLlmProvider.kt       OkHttp -> 127.0.0.1 llama-server (temp 0.1)
-    EmbeddedLlamaJniProvider.kt   Phase 2 JNI provider (safe fallback today)
+    LocalHttpLlmProvider.kt       OkHttp -> 127.0.0.1 llama-server (fallback, temp 0.1)
+    EmbeddedLlamaJniProvider.kt   Embedded llama.cpp via JNI (primary backend)
+    EmbeddedLlamaNative.kt        JNI bridge loader (libpotowai_llama.so)
+    ModelStore.kt                 In-app GGUF installer (download/SHA-256/verify/delete)
     TieredLlmRouter.kt            FAST vs COMPLEX routing + fallback chain
     JsonExtraction.kt             Fence/think stripping, balanced-object recovery
   voice/
@@ -148,16 +161,18 @@ app/src/main/java/com/assistant/potowai/
     AssistantViewModel.kt         Voice/typed turns, barge-in, STT fallback, gate UI state
     overlay/AssistantScreen.kt    Shared conversation UI + confirmation card
     onboarding/Onboarding+Readiness.kt  Permission/role/battery checklist
-    settings/SettingsScreen.kt   Endpoints, tier routing, STT/TTS options
+    models/ModelsScreen.kt       In-app AI installation (download/verify/delete)
+    settings/SettingsScreen.kt   Endpoints (fallback), tier routing, STT/TTS options
     theme/Theme.kt
-app/src/test/...                  25 JVM unit tests (no device needed)
+app/src/main/cpp/jni_bridge.cpp  JNI bridge to llama.cpp (see scripts/build-llama-android.sh)
+app/src/main/jniLibs/arm64-v8a/  Prebuilt llama.cpp engine .so files (committed)
+app/src/test/...                  JVM unit tests (no device needed)
 ```
 
-## Phase 2 roadmap (interfaces already in place)
+## Roadmap
 
-1. NDK build of llama.cpp (KleidiAI arm64, optional Adreno OpenCL) as
-   `liblocalassistant_llama.so` implementing `nativeChat(modelPath, requestJson)`;
-   ship GGUFs to `filesDir/models/{fast,complex}.gguf` — routing/fallback already handles it.
-2. sherpa-onnx: Whisper/Moonshine STT engine + KWS wake-word engine behind
+1. sherpa-onnx: Whisper/Moonshine STT engine + KWS wake-word engine behind
    `SttEngine` / `WakeWordDetector`; Piper/Kokoro behind `TtsEngine`.
+2. KleidiAI-optimised / Vulkan or Adreno OpenCL ggml backend builds in
+   `scripts/build-llama-android.sh` for faster Snapdragon inference.
 3. Hilt migration (optional — manual DI container is intentionally swappable).

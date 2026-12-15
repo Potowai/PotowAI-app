@@ -1,17 +1,16 @@
-# On-device model drop-in points (Phase 2)
+# Embedded engine + on-device models
 
-Phase 1 runs fully without any files here (localhost HTTP servers).
+PotowAI ships the llama.cpp engine inside the APK
+(`app/src/main/jniLibs/arm64-v8a/libpotowai_llama.so` + `libllama.so`,
+`libggml*.so`; JNI source in `app/src/main/cpp/jni_bridge.cpp`, rebuild via
+`scripts/build-llama-android.sh`).
 
-## Embedded LLM (Phase 2)
-`EmbeddedLlamaJniProvider` loads `liblocalassistant_llama.so` (llama.cpp JNI,
-Arm KleidiAI build) and GGUF models from app-private storage, e.g.
-`filesDir/models/fast.gguf` (LFM3-1.7B / Gemma E2B) and
-`filesDir/models/complex.gguf` (Qwen3.5-4B / Gemma E4B).
-Until the native lib + models exist, the provider throws
-`LlmUnavailableException` and the tiered router falls back to HTTP.
+Model weights are **not** bundled in the APK. The user installs them from
+inside the app (Models tab): `ModelStore` downloads the pinned GGUFs from
+Hugging Face, verifies their SHA-256, and stores them in app-private
+storage (`filesDir/models/`), where the embedded engine loads them.
+Catalog, sizes and hashes: `models/MODELS.md` in the repo root
+(`ModelCatalog` in `inference/ModelStore.kt` is the in-app source of truth).
 
-## sherpa-onnx STT / KWS (Phase 2)
-`SttEngine` / `WakeWordDetector` are the seams. Drop a sherpa-onnx AAR and
-models (Whisper-tiny / Moonshine, or a KWS model) in, then add an
-implementation next to `HttpWhisperSttEngine` / `EnergyVadDetector` and
-select it in `AppContainer`. Do not fake results without the models.
+sherpa-onnx remains a Phase-2 drop-in behind the same `SttEngine` /
+`WakeWordDetector` interfaces — no model files needed for the current build.

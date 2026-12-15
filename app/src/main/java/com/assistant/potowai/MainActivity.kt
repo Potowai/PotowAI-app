@@ -7,6 +7,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -22,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.assistant.potowai.ui.AssistantViewModel
+import com.assistant.potowai.ui.models.ModelsScreen
 import com.assistant.potowai.ui.onboarding.OnboardingScreen
 import com.assistant.potowai.ui.overlay.AssistantScreen
 import com.assistant.potowai.ui.settings.SettingsScreen
@@ -29,6 +31,7 @@ import com.assistant.potowai.ui.theme.PotowAITheme
 
 private enum class MainTab(val label: String) {
     ASSISTANT("Assistant"),
+    MODELS("Models"),
     READINESS("Readiness"),
     SETTINGS("Settings"),
 }
@@ -53,6 +56,7 @@ class MainActivity : ComponentActivity() {
                                         Icon(
                                             when (t) {
                                                 MainTab.ASSISTANT -> Icons.Filled.Home
+                                                MainTab.MODELS -> Icons.Filled.Download
                                                 MainTab.READINESS -> Icons.Filled.CheckCircle
                                                 MainTab.SETTINGS -> Icons.Filled.Settings
                                             },
@@ -67,6 +71,7 @@ class MainActivity : ComponentActivity() {
                 ) { padding ->
                     when (tab) {
                         MainTab.ASSISTANT -> AssistantScreen(vm, modifier = Modifier.padding(padding))
+                        MainTab.MODELS -> ModelsScreen(vm, modifier = Modifier.padding(padding))
                         MainTab.READINESS -> OnboardingScreen(
                             vm,
                             modifier = Modifier.padding(padding),
