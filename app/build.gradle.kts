@@ -15,8 +15,8 @@ android {
         applicationId = "com.assistant.potowai"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.1.0-phase1"
+        versionCode = 4
+        versionName = "1.1.1-phase1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables { useSupportLibrary = true }
@@ -43,6 +43,11 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+        jniLibs {
+            // Extract .so files to the app lib dir at install time: most
+            // compatible way to dlopen the embedded engine on all OEMs.
+            useLegacyPackaging = true
         }
     }
 }

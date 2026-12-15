@@ -59,7 +59,8 @@ class TieredLlmRouter(
             errors.append(" | ${secondary.providerName}: ${e.message}")
             throw LlmUnavailableException(
                 "No local LLM reachable. $errors " +
-                    "Start llama-server on 127.0.0.1:8080 (see README) or check Settings endpoints."
+                    "Open the Models tab: install a model inside PotowAI and tap 'Test engine' to see the exact embedded-engine error. " +
+                    "The HTTP endpoints in Settings are only a fallback."
             )
         }
     }

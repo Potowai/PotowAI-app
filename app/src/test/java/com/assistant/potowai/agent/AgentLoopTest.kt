@@ -16,6 +16,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -199,6 +200,32 @@ class AgentLoopTest {
         assertEquals(ModelTier.FAST, router.tierFor("set a timer for 5 minutes"))
         assertEquals(ModelTier.COMPLEX, router.tierFor("please summarise this long article I'm about to paste"))
         assertEquals(ModelTier.COMPLEX, router.tierFor("x".repeat(300)))
+    }
+
+    @Test
+    fun routerErrorGuidesUserToModelsTabWhenNothingReachable() = runBlocking {
+        class Failing(private val why: String) : LlmProvider {
+            override val providerName = "failing-$why"
+            override suspend fun chat(request: LlmRequest): LlmResponse =
+                throw com.assistant.potowai.inference.LlmUnavailableException(why)
+        }
+        val router = TieredLlmRouter(
+            fast = Failing("embedded engine failed to load (dlopen boom)"),
+            complex = Failing("no complex model"),
+            fastModelProvider = { "f" },
+            complexModelProvider = { "c" },
+        )
+        val ex = assertThrows(
+            com.assistant.potowai.inference.LlmUnavailableException::class.java,
+        ) {
+            runBlocking {
+                router.chat(LlmRequest(messages = listOf(ChatMessage("user", "hi"))))
+            }
+        }
+        // The exact embedded error must survive to the UI, with a pointer
+        // to the in-app fix instead of "start a server" instructions.
+        assertTrue(ex.message.orEmpty().contains("dlopen boom"))
+        assertTrue(ex.message.orEmpty().contains("Models tab"))
     }
 
     @Test

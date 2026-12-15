@@ -46,6 +46,8 @@ import kotlinx.coroutines.launch
 fun ModelsScreen(viewModel: AssistantViewModel, modifier: Modifier = Modifier) {
     val store = viewModel.modelStore
     val states by store.states.collectAsState()
+    val engineStatus by viewModel.engineStatus.collectAsState()
+    val testResults by viewModel.engineTestResults.collectAsState()
     var verifyMessage by remember { mutableStateOf<String?>(null) }
 
     Column(
@@ -60,6 +62,19 @@ fun ModelsScreen(viewModel: AssistantViewModel, modifier: Modifier = Modifier) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Embedded engine", style = MaterialTheme.typography.titleSmall)
+                Text(engineStatus, style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "If a chat gets no answer: tap 'Test engine' on an installed model below — " +
+                        "it runs the engine directly (no server) and shows the exact error or reply here.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
 
         val usedGb = store.installedBytes() / 1_000_000_000.0
         Text(
@@ -76,6 +91,8 @@ fun ModelsScreen(viewModel: AssistantViewModel, modifier: Modifier = Modifier) {
                 failed = states[entry.id]?.status == DownloadStatus.FAILED,
                 error = states[entry.id]?.error,
                 onDownload = { viewModel.downloadModel(entry) },
+                onTestEngine = { viewModel.testEmbeddedEngine(entry) },
+                testResult = testResults[entry.id],
                 onCancel = { viewModel.cancelModelDownload(entry) },
                 onDelete = { viewModel.deleteModel(entry); verifyMessage = null },
                 onVerify = { vmScope ->
@@ -122,6 +139,8 @@ private fun ModelCard(
     failed: Boolean,
     error: String?,
     onDownload: () -> Unit,
+    onTestEngine: () -> Unit,
+    testResult: String?,
     onCancel: () -> Unit,
     onDelete: () -> Unit,
     onVerify: (kotlinx.coroutines.CoroutineScope) -> Unit,
@@ -157,6 +176,7 @@ private fun ModelCard(
                     installed -> {
                         Icon(Icons.Filled.CheckCircle, contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary)
+                        Button(onClick = onTestEngine) { Text("Test engine") }
                         OutlinedButton(onClick = { onVerify(scope) }) { Text("Verify file") }
                         OutlinedButton(onClick = onDelete) {
                             Icon(Icons.Filled.Delete, contentDescription = "Delete model")
@@ -170,6 +190,9 @@ private fun ModelCard(
                         Text(if (failed) "Retry download" else "Download in PotowAI")
                     }
                 }
+            }
+            testResult?.let { result ->
+                Text(result, style = MaterialTheme.typography.bodySmall)
             }
         }
     }

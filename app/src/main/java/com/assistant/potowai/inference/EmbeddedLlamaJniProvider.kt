@@ -2,6 +2,7 @@ package com.assistant.potowai.inference
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -37,7 +38,8 @@ class EmbeddedLlamaJniProvider(
     override suspend fun chat(request: LlmRequest): LlmResponse = withContext(Dispatchers.Default) {
         if (!EmbeddedLlamaNative.isLibraryLoaded()) {
             throw LlmUnavailableException(
-                "Embedded llama.cpp engine (libpotowai_llama.so) not available on this device/build."
+                "Embedded engine failed to load (${EmbeddedLlamaNative.loadError ?: "unknown error"}). " +
+                    "Tap 'Test engine' in the Models tab for details."
             )
         }
         val modelFile = modelFileProvider()
@@ -48,35 +50,65 @@ class EmbeddedLlamaJniProvider(
             throw LlmUnavailableException("Embedded model file is missing or empty: ${modelFile.name}")
         }
 
-        val messagesJson = buildJsonArray {
-            request.messages.takeLast(12).forEach { m ->
+        fun messagesJson(messages: List<ChatMessage>): String = buildJsonArray {
+            messages.takeLast(12).forEach { m ->
                 add(buildJsonObject {
                     put("role", m.role)
                     put("content", m.content ?: "")
                 })
             }
         }.toString()
+
         val toolsJson = request.tools?.takeIf { it.isNotEmpty() }?.let {
             Json { encodeDefaults = true }.encodeToString(
                 kotlinx.serialization.builtins.ListSerializer(ToolDef.serializer()), it,
             )
         } ?: ""
 
-        val raw = runCatching {
-            EmbeddedLlamaNative.nativeChat(
-                modelFile.absolutePath,
-                messagesJson,
-                toolsJson,
-                request.maxTokens.coerceIn(64, 2048),
-                request.temperature.toFloat(),
+        suspend fun generate(messages: List<ChatMessage>): String {
+            val raw = withTimeoutOrNull(EMBEDDED_TIMEOUT_MS) {
+                runCatching {
+                    EmbeddedLlamaNative.nativeChat(
+                        modelFile.absolutePath,
+                        messagesJson(messages),
+                        toolsJson,
+                        request.maxTokens.coerceIn(64, 384),
+                        request.temperature.toFloat(),
+                    )
+                }.getOrElse { e ->
+                    throw LlmUnavailableException("Embedded inference crashed: ${e.message}", e)
+                }
+            } ?: throw LlmUnavailableException(
+                "Embedded engine timed out after ${EMBEDDED_TIMEOUT_MS / 1000}s. " +
+                    "Try the Fast model, or tap 'Test engine' in the Models tab."
             )
-        }.getOrElse { e ->
-            throw LlmUnavailableException("Embedded inference crashed: ${e.message}", e)
+            if (raw.startsWith("ERROR:")) {
+                throw LlmUnavailableException("Embedded inference failed: ${raw.removePrefix("ERROR:").trim()}")
+            }
+            return raw
         }
-        if (raw.startsWith("ERROR:")) {
-            throw LlmUnavailableException("Embedded inference failed: ${raw.removePrefix("ERROR:").trim()}")
+
+        val first = parseGenerated(generate(request.messages))
+        // Small hybrid models sometimes spend the whole budget inside an
+        // unclosed <think> block and emit nothing speakable. Retry once
+        // with reasoning explicitly disabled.
+        val spokenBlank = first.message.content.isNullOrBlank() &&
+            first.message.toolCalls.isNullOrEmpty()
+        if (spokenBlank) {
+            val retryMessages = request.messages.toMutableList()
+            val lastUserIdx = retryMessages.indexOfLast { it.role == "user" }
+            if (lastUserIdx >= 0) {
+                val u = retryMessages[lastUserIdx]
+                retryMessages[lastUserIdx] = u.copy(content = (u.content.orEmpty() + " /no_think"))
+                val second = runCatching { parseGenerated(generate(retryMessages)) }.getOrNull()
+                if (second != null &&
+                    (!second.message.content.isNullOrBlank() || !second.message.toolCalls.isNullOrEmpty())
+                ) {
+                    return@withContext second
+                }
+            }
         }
-        parseGenerated(raw)
+        first
     }
 
     override suspend fun healthCheck(): Boolean =
@@ -139,5 +171,9 @@ class EmbeddedLlamaJniProvider(
             addFrom(obj)
         }
         return calls
+    }
+
+    companion object {
+        const val EMBEDDED_TIMEOUT_MS = 180_000L
     }
 }

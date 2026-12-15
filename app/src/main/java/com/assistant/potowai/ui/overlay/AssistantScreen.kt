@@ -44,6 +44,8 @@ import androidx.compose.ui.unit.dp
 import com.assistant.potowai.ui.AssistantViewModel
 import com.assistant.potowai.ui.ChatLine
 import com.assistant.potowai.ui.LineKind
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 /**
  * Shared assistant UI: used embedded in MainActivity and full-screen in the
@@ -61,6 +63,19 @@ fun AssistantScreen(
     val state by viewModel.state.collectAsState()
     var draft by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+
+    // Elapsed timer while the (embedded) model generates — first answers
+    // on-device include model load time and can take tens of seconds.
+    var thinkingSeconds by remember { mutableStateOf(0) }
+    LaunchedEffect(state.isThinking) {
+        if (state.isThinking) {
+            thinkingSeconds = 0
+            while (isActive) {
+                delay(1000)
+                thinkingSeconds++
+            }
+        }
+    }
 
     LaunchedEffect(state.lines.size) {
         if (state.lines.isNotEmpty()) {
@@ -80,6 +95,11 @@ fun AssistantScreen(
                 Text(headline, style = MaterialTheme.typography.titleMedium)
                 Text(state.status, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (state.isThinking) {
+                    Text("Generating on-device… ${thinkingSeconds}s (first answer includes model load)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary)
+                }
             }
             if (state.llmReachable != null) {
                 Text(

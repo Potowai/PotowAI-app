@@ -12,9 +12,14 @@ import androidx.lifecycle.viewModelScope
 import com.assistant.potowai.PotowAIApp
 import com.assistant.potowai.agent.AgentStep
 import com.assistant.potowai.agent.PendingConfirmation
+import com.assistant.potowai.inference.ChatMessage
+import com.assistant.potowai.inference.EmbeddedLlamaNative
+import com.assistant.potowai.inference.LlmRequest
 import com.assistant.potowai.inference.ModelEntry
+import com.assistant.potowai.inference.ModelTier
 import com.assistant.potowai.voice.SttException
 import com.assistant.potowai.voice.WakeWordService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -71,10 +76,67 @@ class AssistantViewModel(app: PotowAIApp) : ViewModel() {
         _state.update { it.copy(status = "Deleted ${entry.displayName}") }
     }
 
+    /**
+     * Direct embedded-engine test (bypasses HTTP fallback): proves whether
+     * the native engine + this model actually generate on this device, and
+     * surfaces the exact error/timing in the Models tab.
+     */
+    fun testEmbeddedEngine(entry: ModelEntry) {
+        _engineTestResults.update { it + (entry.id to "Running embedded engine… first load can take ~30s") }
+        viewModelScope.launch(Dispatchers.IO) {
+            val started = System.currentTimeMillis()
+            val provider = if (entry.tier == ModelTier.FAST) {
+                container.embeddedFastLlm
+            } else {
+                container.embeddedComplexLlm
+            }
+            val text = runCatching {
+                provider.chat(
+                    LlmRequest(
+                        messages = listOf(
+                            ChatMessage(role = "system", content = "You are a concise voice assistant."),
+                            ChatMessage(role = "user", content = "Reply with exactly: hello from PotowAI"),
+                        ),
+                        tools = null,
+                        temperature = 0.1,
+                        maxTokens = 64,
+                    )
+                )
+            }.fold(
+                onSuccess = { resp ->
+                    val secs = (System.currentTimeMillis() - started) / 1000.0
+                    "✓ Engine OK in ${"%.1f".format(secs)}s — the model replied: " +
+                        "\"${resp.message.content.orEmpty().take(160)}\""
+                },
+                onFailure = { e ->
+                    "✗ Engine test failed: ${e.message} " +
+                        "(engineLoaded=${EmbeddedLlamaNative.isLibraryLoaded()}, " +
+                        "loadError=${EmbeddedLlamaNative.loadError})"
+                },
+            )
+            _engineTestResults.update { it + (entry.id to text) }
+        }
+    }
+
     private var turnJob: Job? = null
     private var speakJob: Job? = null
 
+    /** "Native engine loaded ✓" or the exact dlopen failure, for the Models tab. */
+    private val _engineStatus = MutableStateFlow("checking embedded engine…")
+    val engineStatus: StateFlow<String> = _engineStatus.asStateFlow()
+
+    /** Per-model embedded-engine test results (Models tab diagnostics). */
+    private val _engineTestResults = MutableStateFlow<Map<String, String>>(emptyMap())
+    val engineTestResults: StateFlow<Map<String, String>> = _engineTestResults.asStateFlow()
+
     init {
+        viewModelScope.launch(Dispatchers.IO) {
+            _engineStatus.value = if (EmbeddedLlamaNative.isLibraryLoaded()) {
+                "Native engine loaded ✓ (libpotowai_llama.so)"
+            } else {
+                "Native engine FAILED to load: ${EmbeddedLlamaNative.loadError ?: "unknown error"}"
+            }
+        }
         viewModelScope.launch {
             container.confirmationGate.pending.collect { pending ->
                 _state.update { it.copy(pendingConfirmation = pending) }

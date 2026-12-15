@@ -15,11 +15,17 @@ object EmbeddedLlamaNative {
     @Volatile private var loadTried = false
     @Volatile private var loadOk = false
 
+    /** Exact dlopen failure (UnsatisfiedLinkError message), null when loaded. */
+    @Volatile var loadError: String? = null
+        private set
+
     fun isLibraryLoaded(): Boolean {
         if (!loadTried) {
             synchronized(this) {
                 if (!loadTried) {
-                    loadOk = runCatching { System.loadLibrary("potowai_llama") }.isSuccess
+                    loadOk = runCatching { System.loadLibrary("potowai_llama") }
+                        .onFailure { loadError = "${it.javaClass.simpleName}: ${it.message}" }
+                        .isSuccess
                     loadTried = true
                 }
             }
