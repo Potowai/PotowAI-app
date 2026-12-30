@@ -13,7 +13,6 @@ import com.assistant.potowai.PotowAIApp
 import com.assistant.potowai.agent.AgentStep
 import com.assistant.potowai.agent.PendingConfirmation
 import com.assistant.potowai.inference.ChatMessage
-import com.assistant.potowai.inference.EmbeddedLlamaNative
 import com.assistant.potowai.inference.LlmRequest
 import com.assistant.potowai.inference.ModelEntry
 import com.assistant.potowai.inference.ModelTier
@@ -110,8 +109,7 @@ class AssistantViewModel(app: PotowAIApp) : ViewModel() {
                 },
                 onFailure = { e ->
                     "✗ Engine test failed: ${e.message} " +
-                        "(engineLoaded=${EmbeddedLlamaNative.isLibraryLoaded()}, " +
-                        "loadError=${EmbeddedLlamaNative.loadError})"
+                        "(isolated :llama process)"
                 },
             )
             _engineTestResults.update { it + (entry.id to text) }
@@ -131,11 +129,7 @@ class AssistantViewModel(app: PotowAIApp) : ViewModel() {
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
-            _engineStatus.value = if (EmbeddedLlamaNative.isLibraryLoaded()) {
-                "Native engine loaded ✓ (libpotowai_llama.so)"
-            } else {
-                "Native engine FAILED to load: ${EmbeddedLlamaNative.loadError ?: "unknown error"}"
-            }
+            _engineStatus.value = "Native engine isolated in :llama process (loaded only on Test engine / chat)"
         }
         viewModelScope.launch {
             container.confirmationGate.pending.collect { pending ->

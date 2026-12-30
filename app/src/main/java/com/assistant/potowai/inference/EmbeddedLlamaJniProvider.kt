@@ -1,6 +1,22 @@
 package com.assistant.potowai.inference
 
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -31,17 +47,13 @@ import java.io.File
  * to the HTTP localhost provider if the user still runs one.
  */
 class EmbeddedLlamaJniProvider(
+    private val context: Context,
     private val modelFileProvider: () -> File?,
     override val providerName: String = "embedded-llama-jni",
 ) : LlmProvider {
+    private val mutex = Mutex()
 
     override suspend fun chat(request: LlmRequest): LlmResponse = withContext(Dispatchers.Default) {
-        if (!EmbeddedLlamaNative.isLibraryLoaded()) {
-            throw LlmUnavailableException(
-                "Embedded engine failed to load (${EmbeddedLlamaNative.loadError ?: "unknown error"}). " +
-                    "Tap 'Test engine' in the Models tab for details."
-            )
-        }
         val modelFile = modelFileProvider()
             ?: throw LlmUnavailableException(
                 "No embedded model installed yet — open the Models tab and download one."
@@ -54,7 +66,20 @@ class EmbeddedLlamaJniProvider(
             messages.takeLast(12).forEach { m ->
                 add(buildJsonObject {
                     put("role", m.role)
-                    put("content", m.content ?: "")
+                    put("content", sanitize(m.content ?: ""))
+                    m.toolCallId?.let { put("tool_call_id", it) }
+                    m.name?.let { put("name", it) }
+                    m.toolCalls?.let { calls ->
+                        put("tool_calls", buildJsonArray {
+                            calls.forEach { c -> add(buildJsonObject {
+                                put("id", c.id); put("type", c.type)
+                                put("function", buildJsonObject {
+                                    put("name", c.function.name)
+                                    put("arguments", sanitize(c.function.arguments))
+                                })
+                            }) }
+                        })
+                    }
                 })
             }
         }.toString()
@@ -65,27 +90,26 @@ class EmbeddedLlamaJniProvider(
             )
         } ?: ""
 
-        suspend fun generate(messages: List<ChatMessage>): String {
-            val raw = withTimeoutOrNull(EMBEDDED_TIMEOUT_MS) {
-                runCatching {
-                    EmbeddedLlamaNative.nativeChat(
-                        modelFile.absolutePath,
-                        messagesJson(messages),
-                        toolsJson,
-                        request.maxTokens.coerceIn(64, 384),
-                        request.temperature.toFloat(),
-                    )
-                }.getOrElse { e ->
-                    throw LlmUnavailableException("Embedded inference crashed: ${e.message}", e)
+        suspend fun generate(messages: List<ChatMessage>): String = mutex.withLock {
+            val raw = try {
+                withTimeoutOrNull(EMBEDDED_TIMEOUT_MS) {
+                    callIsolated(modelFile, messagesJson(messages), toolsJson, request)
                 }
-            } ?: throw LlmUnavailableException(
-                "Embedded engine timed out after ${EMBEDDED_TIMEOUT_MS / 1000}s. " +
-                    "Try the Fast model, or tap 'Test engine' in the Models tab."
-            )
+            } catch (e: CancellationException) {
+                killIsolated(); throw e
+            } catch (t: Throwable) {
+                throw LlmUnavailableException("Embedded engine unavailable (isolated process): ${t.message}", t)
+            } ?: run {
+                killIsolated()
+                throw LlmUnavailableException(
+                    "Embedded engine timed out after ${EMBEDDED_TIMEOUT_MS / 1000}s and was restarted. " +
+                        "Try the 49 MB test model or configure cloud proxy."
+                )
+            }
             if (raw.startsWith("ERROR:")) {
                 throw LlmUnavailableException("Embedded inference failed: ${raw.removePrefix("ERROR:").trim()}")
             }
-            return raw
+            raw
         }
 
         val first = parseGenerated(generate(request.messages))
@@ -111,8 +135,90 @@ class EmbeddedLlamaJniProvider(
         first
     }
 
+    // Never load native code in UI process for a health probe.
     override suspend fun healthCheck(): Boolean =
-        EmbeddedLlamaNative.isLibraryLoaded() && modelFileProvider()?.exists() == true
+        runCatching { modelFileProvider()?.let { it.exists() && it.length() > 0 } == true }.getOrDefault(false)
+
+    private fun sanitize(text: String): String {
+        val out = StringBuilder(text.length)
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            when {
+                c.isHighSurrogate() -> {
+                    if (i + 1 < text.length && text[i + 1].isLowSurrogate()) {
+                        out.append(c); out.append(text[i + 1]); i++
+                    } else out.append('\uFFFD')
+                }
+                c.isLowSurrogate() -> out.append('\uFFFD')
+                c.code < 0x20 && c != '\n' && c != '\t' && c != '\r' -> out.append(' ')
+                else -> out.append(c)
+            }
+            i++
+        }
+        return out.toString()
+    }
+
+    private fun killIsolated() {
+        runCatching {
+            context.startService(Intent(context, NativeLlamaService::class.java).setAction(NativeLlamaService.ACTION_KILL))
+        }
+    }
+
+    private suspend fun callIsolated(
+        modelFile: File, messagesJson: String, toolsJson: String, request: LlmRequest,
+    ): String = suspendCancellableCoroutine { cont ->
+        var bound = false
+        lateinit var connection: ServiceConnection
+        fun finish(block: () -> Unit) {
+            if (bound) { bound = false; runCatching { context.unbindService(connection) } }
+            if (cont.isActive) block()
+        }
+        val replyMessenger = Messenger(object : Handler(Looper.getMainLooper()) {
+            override fun handleMessage(msg: Message) {
+                val error = msg.data.getString(NativeLlamaService.KEY_ERROR)
+                val raw = msg.data.getString(NativeLlamaService.KEY_RAW)
+                finish {
+                    if (error != null) cont.resumeWithException(LlmUnavailableException(error))
+                    else cont.resume(raw.orEmpty())
+                }
+            }
+        })
+        connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                bound = true
+                try {
+                    val msg = Message.obtain(null, NativeLlamaService.MSG_CHAT)
+                    msg.data = Bundle().apply {
+                        putString(NativeLlamaService.KEY_MODEL, modelFile.absolutePath)
+                        putString(NativeLlamaService.KEY_MESSAGES, messagesJson)
+                        putString(NativeLlamaService.KEY_TOOLS, toolsJson)
+                        putInt(NativeLlamaService.KEY_MAX_TOKENS, request.maxTokens.coerceIn(64, 384))
+                        putFloat(NativeLlamaService.KEY_TEMPERATURE, request.temperature.toFloat())
+                    }
+                    msg.replyTo = replyMessenger
+                    Messenger(binder).send(msg)
+                } catch (t: Throwable) {
+                    finish { cont.resumeWithException(LlmUnavailableException("Cannot reach isolated engine: ${t.message}", t)) }
+                }
+            }
+            override fun onServiceDisconnected(name: ComponentName?) {
+                finish { cont.resumeWithException(LlmUnavailableException("Embedded engine process crashed or stopped. App stayed alive; retry or use cloud proxy.")) }
+            }
+            override fun onBindingDied(name: ComponentName?) = onServiceDisconnected(name)
+            override fun onNullBinding(name: ComponentName?) = onServiceDisconnected(name)
+        }
+        cont.invokeOnCancellation {
+            if (bound) { bound = false; runCatching { context.unbindService(connection) } }
+            killIsolated()
+        }
+        val ok = runCatching {
+            context.bindService(Intent(context, NativeLlamaService::class.java), connection, Context.BIND_AUTO_CREATE)
+        }.getOrDefault(false)
+        if (!ok) finish {
+            cont.resumeWithException(LlmUnavailableException("Cannot start isolated embedded engine process."))
+        }
+    }
 
     private fun parseGenerated(raw: String): LlmResponse {
         val cleaned = JsonExtraction.stripNoise(raw)

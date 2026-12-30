@@ -23,7 +23,7 @@ object EmbeddedLlamaNative {
         if (!loadTried) {
             synchronized(this) {
                 if (!loadTried) {
-                    loadOk = runCatching { System.loadLibrary("potowai_llama") }
+                    loadOk = try { System.loadLibrary("potowai_llama"); Result.success(Unit) } catch (t: Throwable) { Result.failure(t) }
                         .onFailure { loadError = "${it.javaClass.simpleName}: ${it.message}" }
                         .isSuccess
                     loadTried = true

@@ -1,6 +1,7 @@
 package com.assistant.potowai.inference
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import com.assistant.potowai.data.RoutingMode
 
 /**
@@ -64,7 +65,8 @@ class TieredLlmRouter(
         if (cloud != null && mode == RoutingMode.CLOUD_ONLY) {
             return try {
                 cloud.chat(request.copy(model = cloudModelHint))
-            } catch (e: LlmUnavailableException) {
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
                 throw LlmUnavailableException(
                     "Cloud LLM unavailable. ${cloud.providerName}: ${e.message}",
                     e,
@@ -76,7 +78,8 @@ class TieredLlmRouter(
         if (cloud != null && mode == RoutingMode.AUTO_HYBRID && isOnline()) {
             try {
                 return cloud.chat(request.copy(model = cloudModelHint))
-            } catch (e: LlmUnavailableException) {
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
                 errors.append("${cloud.providerName}: ${e.message}")
                 Log.w(TAG, "Cloud (${cloud.providerName}) unavailable, falling back to local: ${e.message}")
             }
@@ -89,14 +92,16 @@ class TieredLlmRouter(
 
         try {
             return primary.chat(request.copy(model = primaryModel))
-        } catch (e: LlmUnavailableException) {
+        } catch (e: Throwable) {
+                if (e is CancellationException) throw e
             if (errors.isNotEmpty()) errors.append(" | ")
             errors.append("${primary.providerName}: ${e.message}")
             Log.w(TAG, "Primary (${primary.providerName}) unavailable, falling back: ${e.message}")
         }
         return try {
             secondary.chat(request.copy(model = secondaryModel))
-        } catch (e: LlmUnavailableException) {
+        } catch (e: Throwable) {
+                if (e is CancellationException) throw e
             errors.append(" | ${secondary.providerName}: ${e.message}")
             throw LlmUnavailableException(
                 "No LLM reachable. $errors " +

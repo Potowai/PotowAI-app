@@ -66,12 +66,14 @@ class AppContainer(context: Context) {
 
     /** Embedded fast-tier engine (LFM3-1.7B once installed from the Models tab). */
     val embeddedFastLlm: EmbeddedLlamaJniProvider = EmbeddedLlamaJniProvider(
+        context = appContext,
         modelFileProvider = { modelStore.fileForTier(ModelTier.FAST) },
         providerName = "embedded-fast",
     )
 
     /** Embedded complex-tier engine (Qwen3.5-4B once installed from the Models tab). */
     val embeddedComplexLlm: EmbeddedLlamaJniProvider = EmbeddedLlamaJniProvider(
+        context = appContext,
         modelFileProvider = { modelStore.fileForTier(ModelTier.COMPLEX) },
         providerName = "embedded-complex",
     )
@@ -175,10 +177,12 @@ private class FallbackLlmProvider(
     ): com.assistant.potowai.inference.LlmResponse =
         try {
             primary.chat(request)
-        } catch (primaryErr: com.assistant.potowai.inference.LlmUnavailableException) {
+        } catch (primaryErr: Throwable) {
+            if (primaryErr is kotlinx.coroutines.CancellationException) throw primaryErr
             try {
                 fallback.chat(request)
-            } catch (fallbackErr: com.assistant.potowai.inference.LlmUnavailableException) {
+            } catch (fallbackErr: Throwable) {
+                if (fallbackErr is kotlinx.coroutines.CancellationException) throw fallbackErr
                 throw com.assistant.potowai.inference.LlmUnavailableException(
                     "${primary.providerName}: ${primaryErr.message} | " +
                         "${fallback.providerName}: ${fallbackErr.message}",
@@ -188,5 +192,5 @@ private class FallbackLlmProvider(
         }
 
     override suspend fun healthCheck(): Boolean =
-        primary.healthCheck() || fallback.healthCheck()
+        runCatching { primary.healthCheck() }.getOrDefault(false) || runCatching { fallback.healthCheck() }.getOrDefault(false)
 }

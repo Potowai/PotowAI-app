@@ -115,6 +115,11 @@
             </intent-filter>
         </service>
 
+        <service
+            android:name=".inference.NativeLlamaService"
+            android:exported="false"
+            android:process=":llama" />
+
         <!-- Always-on wake-word / VAD listener -->
         <service
             android:name=".voice.WakeWordService"
