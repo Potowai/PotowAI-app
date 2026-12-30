@@ -6,15 +6,19 @@ served by `llama-server --jinja` (jinja templates = tool calling for the agent l
 
 | Tier in app | Model | File (this folder) | Size | Source |
 |---|---|---|---|---|
+| FAST (test only; fallback for both tiers) | Pythia-70M Alpaca — test 49 MB | `pythia-70m-deduped-alpaca-cleaned.q4_k_m.gguf` | 49,481,472 B (~49 MB) | https://huggingface.co/afrideva/pythia-70m-deduped-alpaca-cleaned-GGUF |
 | FAST (commands & tools) | LiquidAI LFM3-1.7B-Instruct | `LFM3-1.7B-Q4_K_M.gguf` | 1,099,627,808 B (1.10 GB) | https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF |
 | COMPLEX (long / multi-step) | Qwen3.5-4B | `Qwen3.5-4B-Q4_K_M.gguf` | 2,740,937,888 B (2.74 GB) | https://huggingface.co/unsloth/Qwen3.5-4B-GGUF |
 
 SHA-256 (verified byte-for-byte against Hugging Face's recorded hashes, GGUF magic checked):
 
 ```
+77b37629511d1e753f376b65feb50f6ea971041b595cf37b925520b4ef28cb8c  pythia-70m-deduped-alpaca-cleaned.q4_k_m.gguf
 3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4  LFM3-1.7B-Q4_K_M.gguf
 00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4  Qwen3.5-4B-Q4_K_M.gguf
 ```
+
+> **Warning — test model only:** `pythia-70m-deduped-alpaca-cleaned.q4_k_m.gguf` (49 MB) is a very weak smoke-test model intended **only** to verify in-app download, SHA-256 integrity checking, and embedded engine chat quickly. Do **not** use it for real Jarvis assistant or tool-calling tasks. When installed without the full tier weights, `ModelStore.fileForTier` uses it as a fallback for both `FAST` (if LFM3-1.7B is missing) and `COMPLEX` (if Qwen3.5-4B is missing).
 
 ## Why these two fit your phone without problems
 

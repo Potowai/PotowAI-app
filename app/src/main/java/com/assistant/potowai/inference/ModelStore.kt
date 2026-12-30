@@ -32,12 +32,23 @@ data class ModelEntry(
 )
 
 /**
- * The mini catalog: exactly the two tiers the router uses, verified
- * byte-for-byte against Hugging Face when first downloaded during
- * development (see models/MODELS.md). Sizes/hashes are pinned so a
- * corrupted or swapped file is detected after download.
+ * The mini catalog: the two main tiers the router uses plus an ultra-light
+ * smoke-test model (first in the list). Sizes/hashes are pinned so a
+ * corrupted or swapped file is detected after download (see models/MODELS.md).
  */
 object ModelCatalog {
+    val TEST = ModelEntry(
+        id = "pythia-70m-test",
+        tier = ModelTier.FAST,
+        displayName = "Pythia-70M Alpaca — test 49 MB",
+        fileName = "pythia-70m-deduped-alpaca-cleaned.q4_k_m.gguf",
+        sizeBytes = 49_481_472L,
+        sha256 = "77b37629511d1e753f376b65feb50f6ea971041b595cf37b925520b4ef28cb8c",
+        sourceUrl = "https://huggingface.co/afrideva/pythia-70m-deduped-alpaca-cleaned-GGUF/resolve/main/pythia-70m-deduped-alpaca-cleaned.q4_k_m.gguf",
+        sourceLabel = "afrideva/pythia-70m-deduped-alpaca-cleaned-GGUF (Hugging Face)",
+        description = "Test only — very weak 49 MB model to verify engine download and chat quickly. Not for real Jarvis tool use.",
+    )
+
     val FAST = ModelEntry(
         id = "lfm3-1.7b",
         tier = ModelTier.FAST,
@@ -62,7 +73,7 @@ object ModelCatalog {
         description = "Long, multi-step and summarising questions. ~2.7 GB, ~4 GB RAM.",
     )
 
-    val all: List<ModelEntry> = listOf(FAST, COMPLEX)
+    val all: List<ModelEntry> = listOf(TEST, FAST, COMPLEX)
 
     fun byTier(tier: ModelTier): ModelEntry = if (tier == ModelTier.FAST) FAST else COMPLEX
 }
@@ -98,8 +109,15 @@ class ModelStore(
 
     fun fileFor(entry: ModelEntry): File = File(modelsDir, entry.fileName)
 
-    fun fileForTier(tier: ModelTier): File? =
-        fileFor(ModelCatalog.byTier(tier)).takeIf { isInstalled(it) }
+    /**
+     * Primary model for [tier] if installed, else falls back to [ModelCatalog.TEST]
+     * if installed (FAST: LFM else TEST; COMPLEX: Qwen else TEST).
+     */
+    fun fileForTier(tier: ModelTier): File? {
+        val primary = fileFor(ModelCatalog.byTier(tier))
+        if (isInstalled(primary)) return primary
+        return fileFor(ModelCatalog.TEST).takeIf { isInstalled(it) }
+    }
 
     /** Fast install check: file present with the pinned size. */
     fun isInstalled(entry: ModelEntry): Boolean = isInstalled(fileFor(entry))
