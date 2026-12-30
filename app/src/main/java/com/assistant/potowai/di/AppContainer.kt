@@ -2,11 +2,14 @@ package com.assistant.potowai.di
 
 import android.app.KeyguardManager
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import com.assistant.potowai.agent.AgentLoop
 import com.assistant.potowai.agent.ConfirmationGate
 import com.assistant.potowai.agent.DeviceContextProvider
 import com.assistant.potowai.agent.ToolRegistry
 import com.assistant.potowai.data.SettingsRepository
+import com.assistant.potowai.inference.CloudProxyLlmProvider
 import com.assistant.potowai.inference.EmbeddedLlamaJniProvider
 import com.assistant.potowai.inference.LocalHttpLlmProvider
 import com.assistant.potowai.inference.ModelStore
@@ -73,10 +76,17 @@ class AppContainer(context: Context) {
         providerName = "embedded-complex",
     )
 
+    /** Hybrid cloud proxy provider (reads URL & device token from Settings per request). */
+    val cloudProxyLlm: CloudProxyLlmProvider = CloudProxyLlmProvider(
+        baseUrlProvider = { settings.cloudProxyUrl.value },
+        deviceTokenProvider = { settings.cloudDeviceToken.value },
+        providerName = "cloud-proxy",
+    )
+
     /**
-     * Effective router: PotowAI itself is the server — embedded llama.cpp
-     * first (per tier), HTTP localhost (llama-server) only as fallback when
-     * the embedded model for that tier is not installed.
+     * Effective router: in AUTO_HYBRID mode when validated online, tries the
+     * configured cloud proxy first and falls back to local tiers (embedded
+     * llama.cpp first per tier, HTTP localhost fallback).
      */
     val llm: TieredLlmRouter = TieredLlmRouter(
         fast = FallbackLlmProvider(primary = embeddedFastLlm, fallback = fastHttpLlm),
@@ -84,7 +94,19 @@ class AppContainer(context: Context) {
         fastModelProvider = { settings.fastModel.value },
         complexModelProvider = { settings.complexModel.value },
         routingEnabledProvider = { settings.tierRoutingEnabled.value },
+        cloudProvider = cloudProxyLlm,
+        isOnline = ::isNetworkValidated,
+        routingModeProvider = { settings.routingMode.value },
     )
+
+    private fun isNetworkValidated(): Boolean = runCatching {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }.getOrDefault(false)
 
     val confirmationGate: ConfirmationGate = ConfirmationGate(
         isKeyguardLocked = {
@@ -153,8 +175,16 @@ private class FallbackLlmProvider(
     ): com.assistant.potowai.inference.LlmResponse =
         try {
             primary.chat(request)
-        } catch (e: com.assistant.potowai.inference.LlmUnavailableException) {
-            fallback.chat(request)
+        } catch (primaryErr: com.assistant.potowai.inference.LlmUnavailableException) {
+            try {
+                fallback.chat(request)
+            } catch (fallbackErr: com.assistant.potowai.inference.LlmUnavailableException) {
+                throw com.assistant.potowai.inference.LlmUnavailableException(
+                    "${primary.providerName}: ${primaryErr.message} | " +
+                        "${fallback.providerName}: ${fallbackErr.message}",
+                    fallbackErr,
+                )
+            }
         }
 
     override suspend fun healthCheck(): Boolean =

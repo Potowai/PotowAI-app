@@ -28,6 +28,27 @@ class JsonExtractionTest {
     }
 
     @Test
+    fun stripsMultipleThinkBlocks() {
+        val raw = "<think>first</think>Hello <think>second</think>world."
+        assertEquals("Hello world.", JsonExtraction.cleanSpokenText(raw))
+    }
+
+    @Test
+    fun stripsMultipleThinkBlocksIncludingUnclosedTail() {
+        val raw = "<think>first</think>Answer<think>dangling reasoning"
+        assertEquals("Answer", JsonExtraction.cleanSpokenText(raw))
+    }
+
+    @Test
+    fun thinkOnlyResponseDoesNotLeakInLocalHttpParser() {
+        val rawJson = """
+            {"choices":[{"message":{"role":"assistant","content":"<think>only internal reasoning</think>"},"finish_reason":"stop"}]}
+        """.trimIndent()
+        val resp = LocalHttpLlmProvider.parseChatResponse(rawJson, "test")
+        assertEquals("", resp.message.content)
+    }
+
+    @Test
     fun extractsFirstBalancedObjectWithProseAround() {
         val raw = "Sure! {\"name\": \"set_timer\", \"arguments\": {\"seconds\": 60}} done"
         val obj = JsonExtraction.parseObjectLenient(raw)

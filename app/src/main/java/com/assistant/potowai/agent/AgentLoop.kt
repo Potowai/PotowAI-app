@@ -70,12 +70,12 @@ class AgentLoop(
                 throw e
             } catch (e: LlmUnavailableException) {
                 Log.w(TAG, "LLM unavailable", e)
-                val msg = "I can't reach the local brain right now. " + (e.message ?: "Please check that the local server is running.")
+                val msg = "I can't reach an AI model right now. " + (e.message ?: "Please check your local model or cloud proxy settings.")
                 onStep(AgentStep.Failed(msg))
                 return msg
             } catch (e: Exception) {
                 Log.w(TAG, "LLM call failed", e)
-                val msg = "Something went wrong talking to the local model: ${e.message ?: "unknown error"}"
+                val msg = "Something went wrong talking to the AI model: ${e.message ?: "unknown error"}"
                 onStep(AgentStep.Failed(msg))
                 return msg
             }
@@ -144,7 +144,7 @@ class AgentLoop(
 
     private fun buildSystemPrompt(ctx: DeviceContext?): String =
         """
-        You are a concise voice assistant running fully offline on this phone.
+        You are a concise voice assistant on this phone.
         Reply in plain text, at most 2 short sentences, friendly. Never output
         reasoning or "thinking" tags. Use a tool when the user asks you to DO
         something on the phone (alarm, timer, call, message, app, calendar,

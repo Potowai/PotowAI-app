@@ -4,6 +4,8 @@
 
     <!-- One-time model downloads from inside the app (Hugging Face, HTTPS) -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 
     <!-- Runtime permissions (requested in onboarding) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -33,6 +35,9 @@
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
         </intent>
     </queries>
 

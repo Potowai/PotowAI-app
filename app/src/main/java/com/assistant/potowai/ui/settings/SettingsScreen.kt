@@ -2,6 +2,7 @@ package com.assistant.potowai.ui.settings
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,7 +25,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.assistant.potowai.data.RoutingMode
 import com.assistant.potowai.ui.AssistantViewModel
 
 /**
@@ -44,12 +47,17 @@ fun SettingsScreen(viewModel: AssistantViewModel, modifier: Modifier = Modifier)
     val sttEngine by s.sttEngine.collectAsState()
     val ttsRate by s.ttsRate.collectAsState()
     val tierRouting by s.tierRoutingEnabled.collectAsState()
+    val routingMode by s.routingMode.collectAsState()
+    val cloudProxyUrl by s.cloudProxyUrl.collectAsState()
+    val cloudDeviceToken by s.cloudDeviceToken.collectAsState()
 
     var fastUrlDraft by remember(fastUrl) { mutableStateOf(fastUrl) }
     var fastModelDraft by remember(fastModel) { mutableStateOf(fastModel) }
     var complexUrlDraft by remember(complexUrl) { mutableStateOf(complexUrl) }
     var complexModelDraft by remember(complexModel) { mutableStateOf(complexModel) }
     var sttDraft by remember(sttEndpoint) { mutableStateOf(sttEndpoint) }
+    var cloudUrlDraft by remember(cloudProxyUrl) { mutableStateOf(cloudProxyUrl) }
+    var cloudTokenDraft by remember(cloudDeviceToken) { mutableStateOf(cloudDeviceToken) }
 
     Column(
         modifier = modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -62,6 +70,58 @@ fun SettingsScreen(viewModel: AssistantViewModel, modifier: Modifier = Modifier)
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Cloud proxy & routing mode", style = MaterialTheme.typography.titleSmall)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { s.setRoutingMode(RoutingMode.AUTO_HYBRID) },
+                        enabled = routingMode != RoutingMode.AUTO_HYBRID,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Auto", maxLines = 1) }
+                    OutlinedButton(
+                        onClick = { s.setRoutingMode(RoutingMode.LOCAL_ONLY) },
+                        enabled = routingMode != RoutingMode.LOCAL_ONLY,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Local", maxLines = 1) }
+                    OutlinedButton(
+                        onClick = { s.setRoutingMode(RoutingMode.CLOUD_ONLY) },
+                        enabled = routingMode != RoutingMode.CLOUD_ONLY,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Cloud", maxLines = 1) }
+                }
+                Text(
+                    "Selected: ${routingMode.name.lowercase().replace('_', ' ')}. " +
+                        "Auto tries cloud proxy when online with local fallback; " +
+                        "Local runs on-device only; Cloud uses proxy only.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                UrlField("Cloud proxy URL (HTTPS)", cloudUrlDraft, { cloudUrlDraft = it })
+                OutlinedTextField(
+                    value = cloudTokenDraft,
+                    onValueChange = { cloudTokenDraft = it },
+                    label = { Text("Device token (optional)") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(onClick = {
+                    s.setCloudProxyUrl(cloudUrlDraft.trim())
+                    s.setCloudDeviceToken(cloudTokenDraft.trim())
+                }) { Text("Save cloud settings") }
+                Text(
+                    "No provider API key is stored in the app — only your HTTPS proxy URL and optional device Bearer token.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
 
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

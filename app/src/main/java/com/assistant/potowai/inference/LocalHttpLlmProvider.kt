@@ -35,13 +35,74 @@ class LocalHttpLlmProvider(
     private val client: OkHttpClient = defaultClient(),
 ) : LlmProvider {
 
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true; encodeDefaults = true }
-
     override suspend fun chat(request: LlmRequest): LlmResponse = withContext(Dispatchers.IO) {
         val base = normalizeBase(baseUrlProvider())
-        val payload = buildJsonObject {
-            put("model", request.model ?: modelProvider())
-            put("temperature", request.temperature.coerceIn(0.0, 0.3))
+        val payload = buildChatPayload(
+            request = request,
+            model = request.model ?: modelProvider(),
+            maxTemperature = 0.3,
+        )
+
+        val httpRequest = Request.Builder()
+            .url("$base/chat/completions")
+            .header("Content-Type", "application/json")
+            .post(payload.toString().toRequestBody(JSON_MEDIA))
+            .build()
+
+        val raw: String = try {
+            client.newCall(httpRequest).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw LlmUnavailableException(
+                        "LLM server at $base returned HTTP ${resp.code}: ${body.take(300)}"
+                    )
+                }
+                body
+            }
+        } catch (e: LlmUnavailableException) {
+            throw e
+        } catch (e: IOException) {
+            throw LlmUnavailableException(
+                "Cannot reach local LLM at $base. Is llama-server running? (${e.message})", e
+            )
+        }
+
+        parseChatResponse(raw, providerName)
+    }
+
+    override suspend fun healthCheck(): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = normalizeBase(baseUrlProvider())
+            val req = Request.Builder().url("$base/models").get().build()
+            client.newCall(req).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
+    }
+
+    companion object {
+        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+        private val sharedJson = Json { ignoreUnknownKeys = true; isLenient = true; encodeDefaults = true }
+
+        fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+
+        /** Accept "http://127.0.0.1:8080/v1", ".../v1/" or ".../chat/completions". */
+        fun normalizeBase(raw: String): String {
+            var b = raw.trim().trimEnd('/')
+            if (b.endsWith("/chat/completions")) b = b.removeSuffix("/chat/completions")
+            if (!b.endsWith("/v1")) b = "$b/v1"
+            return b
+        }
+
+        internal fun buildChatPayload(
+            request: LlmRequest,
+            model: String?,
+            maxTemperature: Double = 0.3,
+        ): JsonObject = buildJsonObject {
+            model?.takeIf { it.isNotBlank() }?.let { put("model", it) }
+            put("temperature", request.temperature.coerceIn(0.0, maxTemperature))
             put("max_tokens", request.maxTokens)
             put("stream", false)
             putJsonArray("messages") {
@@ -84,142 +145,90 @@ class LocalHttpLlmProvider(
             }
         }
 
-        val httpRequest = Request.Builder()
-            .url("$base/chat/completions")
-            .header("Content-Type", "application/json")
-            .post(payload.toString().toRequestBody(JSON_MEDIA))
-            .build()
+        internal fun parseChatResponse(raw: String, providerName: String): LlmResponse {
+            val root = runCatching { sharedJson.parseToJsonElement(raw).jsonObject }.getOrNull()
+                ?: throw LlmUnavailableException("LLM returned non-JSON response: ${raw.take(200)}")
+            val first = (root["choices"] as? kotlinx.serialization.json.JsonArray)
+                ?.firstOrNull()?.jsonObject
+            val messageObj = first?.get("message")?.jsonObject
+            val finishReason = first?.get("finish_reason")?.jsonPrimitive?.content
 
-        val raw: String = try {
-            client.newCall(httpRequest).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    throw LlmUnavailableException(
-                        "LLM server at $base returned HTTP ${resp.code}: ${body.take(300)}"
+            // Some servers nest content under content[].text — handled by textOf().
+            val content = messageObj?.get("content")?.let { textOf(it) }
+            val toolCalls = parseToolCalls(messageObj?.get("tool_calls"))
+            val name = messageObj?.get("function_call")?.jsonObject
+                ?.get("name")?.jsonPrimitive?.content
+            val args = messageObj?.get("function_call")?.jsonObject?.get("arguments")
+            val allCalls = toolCalls.ifEmpty {
+                if (name != null) {
+                    listOf(
+                        ToolCall(
+                            id = "call_legacy",
+                            function = FunctionCall(name = name, arguments = textOf(args) ?: "{}"),
+                        )
                     )
-                }
-                body
+                } else emptyList()
             }
-        } catch (e: LlmUnavailableException) {
-            throw e
-        } catch (e: IOException) {
-            throw LlmUnavailableException(
-                "Cannot reach local LLM at $base. Is llama-server running? (${e.message})", e
+
+            // Small models often emit raw JSON tool calls in content instead of the
+            // structured field. Recover: {"name": "...", "arguments": {...}}
+            val recovered = if (allCalls.isEmpty()) recoverInlineToolCall(content) else null
+
+            return LlmResponse(
+                message = ChatMessage(
+                    role = "assistant",
+                    content = content?.let { JsonExtraction.cleanSpokenText(it) },
+                    toolCalls = (allCalls + listOfNotNull(recovered)).takeIf { it.isNotEmpty() },
+                ),
+                finishReason = finishReason,
+                rawJson = raw,
+                providerName = providerName,
             )
         }
 
-        parseResponse(raw)
-    }
-
-    override suspend fun healthCheck(): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
-            val base = normalizeBase(baseUrlProvider())
-            val req = Request.Builder().url("$base/models").get().build()
-            client.newCall(req).execute().use { it.isSuccessful }
-        }.getOrDefault(false)
-    }
-
-    private fun parseResponse(raw: String): LlmResponse {
-        val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
-            ?: throw LlmUnavailableException("LLM returned non-JSON response: ${raw.take(200)}")
-        val first = (root["choices"] as? kotlinx.serialization.json.JsonArray)
-            ?.firstOrNull()?.jsonObject
-        val messageObj = first?.get("message")?.jsonObject
-        val finishReason = first?.get("finish_reason")?.jsonPrimitive?.content
-
-        // Some servers nest content under content[].text — handled by textOf().
-        val content = messageObj?.get("content")?.let { textOf(it) }
-        val toolCalls = parseToolCalls(messageObj?.get("tool_calls"))
-        val name = messageObj?.get("function_call")?.jsonObject
-            ?.get("name")?.jsonPrimitive?.content
-        val args = messageObj?.get("function_call")?.jsonObject?.get("arguments")
-        val allCalls = toolCalls.ifEmpty {
-            if (name != null) {
-                listOf(
-                    ToolCall(
-                        id = "call_legacy",
-                        function = FunctionCall(name = name, arguments = textOf(args) ?: "{}"),
-                    )
-                )
-            } else emptyList()
-        }
-
-        // Small models often emit raw JSON tool calls in content instead of the
-        // structured field. Recover: {"name": "...", "arguments": {...}}
-        val recovered = if (allCalls.isEmpty()) recoverInlineToolCall(content) else null
-
-        return LlmResponse(
-            message = ChatMessage(
-                role = "assistant",
-                content = JsonExtraction.cleanSpokenText(content) .ifBlank { content },
-                toolCalls = (allCalls + listOfNotNull(recovered)).takeIf { it.isNotEmpty() },
-            ),
-            finishReason = finishReason,
-            rawJson = raw,
-            providerName = providerName,
-        )
-    }
-
-    private fun recoverInlineToolCall(content: String?): ToolCall? {
-        val obj = JsonExtraction.parseObjectLenient(content) ?: return null
-        val name = obj["name"]?.jsonPrimitive?.content ?: return null
-        val argsEl = obj["arguments"] ?: obj["args"] ?: obj["parameters"]
-        val args = when {
-            argsEl == null -> "{}"
-            argsEl is JsonObject -> argsEl.toString()
-            else -> textOf(argsEl) ?: "{}"
-        }
-        return ToolCall(id = "call_inline", function = FunctionCall(name = name, arguments = args))
-    }
-
-    private fun parseToolCalls(el: kotlinx.serialization.json.JsonElement?): List<ToolCall> {
-        if (el == null) return emptyList()
-        val arr = el as? kotlinx.serialization.json.JsonArray ?: return emptyList()
-        return arr.mapNotNull { item ->
-            val obj = item as? JsonObject ?: return@mapNotNull null
-            val fn = obj["function"]?.jsonObject ?: obj
-            val name = fn["name"]?.jsonPrimitive?.content ?: return@mapNotNull null
-            val argsEl = fn["arguments"]
-            val args = when (argsEl) {
-                null -> "{}"
-                is JsonObject -> argsEl.toString()
+        private fun recoverInlineToolCall(content: String?): ToolCall? {
+            val obj = JsonExtraction.parseObjectLenient(content) ?: return null
+            val name = obj["name"]?.jsonPrimitive?.content ?: return null
+            val argsEl = obj["arguments"] ?: obj["args"] ?: obj["parameters"]
+            val args = when {
+                argsEl == null -> "{}"
+                argsEl is JsonObject -> argsEl.toString()
                 else -> textOf(argsEl) ?: "{}"
             }
-            ToolCall(
-                id = obj["id"]?.jsonPrimitive?.content ?: "call_${System.nanoTime()}",
-                type = obj["type"]?.jsonPrimitive?.content ?: "function",
-                function = FunctionCall(name = name, arguments = args),
-            )
+            return ToolCall(id = "call_inline", function = FunctionCall(name = name, arguments = args))
         }
-    }
 
-    private fun textOf(el: kotlinx.serialization.json.JsonElement?): String? {
-        if (el == null) return null
-        return when (el) {
-            is kotlinx.serialization.json.JsonPrimitive -> el.content
-            is kotlinx.serialization.json.JsonArray ->
-                el.joinToString("") { textOf(it) ?: "" }.ifBlank { null }
-            is JsonObject ->
-                el["text"]?.jsonPrimitive?.content ?: el["content"]?.let { textOf(it) }
-            else -> el.toString()
+        private fun parseToolCalls(el: kotlinx.serialization.json.JsonElement?): List<ToolCall> {
+            if (el == null) return emptyList()
+            val arr = el as? kotlinx.serialization.json.JsonArray ?: return emptyList()
+            return arr.mapNotNull { item ->
+                val obj = item as? JsonObject ?: return@mapNotNull null
+                val fn = obj["function"]?.jsonObject ?: obj
+                val name = fn["name"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                val argsEl = fn["arguments"]
+                val args = when (argsEl) {
+                    null -> "{}"
+                    is JsonObject -> argsEl.toString()
+                    else -> textOf(argsEl) ?: "{}"
+                }
+                ToolCall(
+                    id = obj["id"]?.jsonPrimitive?.content ?: "call_${System.nanoTime()}",
+                    type = obj["type"]?.jsonPrimitive?.content ?: "function",
+                    function = FunctionCall(name = name, arguments = args),
+                )
+            }
         }
-    }
 
-    companion object {
-        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
-
-        fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(120, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
-            .build()
-
-        /** Accept "http://127.0.0.1:8080/v1", ".../v1/" or ".../chat/completions". */
-        fun normalizeBase(raw: String): String {
-            var b = raw.trim().trimEnd('/')
-            if (b.endsWith("/chat/completions")) b = b.removeSuffix("/chat/completions")
-            if (!b.endsWith("/v1")) b = "$b/v1"
-            return b
+        private fun textOf(el: kotlinx.serialization.json.JsonElement?): String? {
+            if (el == null) return null
+            return when (el) {
+                is kotlinx.serialization.json.JsonPrimitive -> el.content
+                is kotlinx.serialization.json.JsonArray ->
+                    el.joinToString("") { textOf(it) ?: "" }.ifBlank { null }
+                is JsonObject ->
+                    el["text"]?.jsonPrimitive?.content ?: el["content"]?.let { textOf(it) }
+                else -> el.toString()
+            }
         }
     }
 }

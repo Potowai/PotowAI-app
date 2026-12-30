@@ -1,10 +1,12 @@
 package com.assistant.potowai.agent
 
+import com.assistant.potowai.data.RoutingMode
 import com.assistant.potowai.inference.ChatMessage
 import com.assistant.potowai.inference.FunctionCall
 import com.assistant.potowai.inference.LlmProvider
 import com.assistant.potowai.inference.LlmRequest
 import com.assistant.potowai.inference.LlmResponse
+import com.assistant.potowai.inference.LlmUnavailableException
 import com.assistant.potowai.inference.ModelTier
 import com.assistant.potowai.inference.TieredLlmRouter
 import com.assistant.potowai.inference.ToolCall
@@ -226,6 +228,148 @@ class AgentLoopTest {
         // to the in-app fix instead of "start a server" instructions.
         assertTrue(ex.message.orEmpty().contains("dlopen boom"))
         assertTrue(ex.message.orEmpty().contains("Models tab"))
+    }
+
+    @Test
+    fun autoHybridOnlineUsesCloudFirstAndPassesTierHint() = runBlocking {
+        val cloud = ScriptedLlm(listOf(textResponse("from cloud")), "cloud-proxy")
+        val fast = ScriptedLlm(listOf(textResponse("from local")), "local-fast")
+        val complex = ScriptedLlm(emptyList(), "local-complex")
+        val router = TieredLlmRouter(
+            fast = fast,
+            complex = complex,
+            fastModelProvider = { "local-fast" },
+            complexModelProvider = { "local-complex" },
+            cloudProvider = cloud,
+            isOnline = { true },
+            routingModeProvider = { RoutingMode.AUTO_HYBRID },
+        )
+
+        val out = router.chat(LlmRequest(messages = listOf(ChatMessage("user", "set a timer"))))
+
+        assertEquals("from cloud", out.message.content)
+        assertEquals("fast", cloud.requests[0].model)
+        assertEquals(0, fast.requests.size)
+    }
+
+    @Test
+    fun autoHybridOnlineFallsBackToLocalWhenCloudFails() = runBlocking {
+        class FailingCloud : LlmProvider {
+            override val providerName = "cloud-proxy"
+            override suspend fun chat(request: LlmRequest): LlmResponse =
+                throw LlmUnavailableException("HTTP 503")
+        }
+        val fast = ScriptedLlm(listOf(textResponse("from local")), "local-fast")
+        val router = TieredLlmRouter(
+            fast = fast,
+            complex = ScriptedLlm(emptyList(), "local-complex"),
+            fastModelProvider = { "local-fast" },
+            complexModelProvider = { "local-complex" },
+            cloudProvider = FailingCloud(),
+            isOnline = { true },
+            routingModeProvider = { RoutingMode.AUTO_HYBRID },
+        )
+
+        val out = router.chat(LlmRequest(messages = listOf(ChatMessage("user", "hi"))))
+
+        assertEquals("from local", out.message.content)
+        assertEquals(1, fast.requests.size)
+    }
+
+    @Test
+    fun autoHybridPreservesCloudAndLocalErrorsWhenAllFail() {
+        class Failing(override val providerName: String, private val why: String) : LlmProvider {
+            override suspend fun chat(request: LlmRequest): LlmResponse =
+                throw LlmUnavailableException(why)
+        }
+        val router = TieredLlmRouter(
+            fast = Failing("local-fast", "fast boom"),
+            complex = Failing("local-complex", "complex boom"),
+            fastModelProvider = { "f" },
+            complexModelProvider = { "c" },
+            cloudProvider = Failing("cloud-proxy", "cloud 429"),
+            isOnline = { true },
+            routingModeProvider = { RoutingMode.AUTO_HYBRID },
+        )
+
+        val ex = assertThrows(LlmUnavailableException::class.java) {
+            runBlocking {
+                router.chat(LlmRequest(messages = listOf(ChatMessage("user", "hi"))))
+            }
+        }
+        val msg = ex.message.orEmpty()
+        assertTrue(msg.contains("cloud 429"))
+        assertTrue(msg.contains("fast boom"))
+        assertTrue(msg.contains("complex boom"))
+    }
+
+    @Test
+    fun autoHybridOfflineAndLocalOnlySkipCloud() = runBlocking {
+        val cloudOffline = ScriptedLlm(emptyList(), "cloud-proxy")
+        val fastOffline = ScriptedLlm(listOf(textResponse("offline local")), "local-fast")
+        val offlineRouter = TieredLlmRouter(
+            fast = fastOffline,
+            complex = ScriptedLlm(emptyList(), "local-complex"),
+            fastModelProvider = { "f" },
+            complexModelProvider = { "c" },
+            cloudProvider = cloudOffline,
+            isOnline = { false },
+            routingModeProvider = { RoutingMode.AUTO_HYBRID },
+        )
+        assertEquals("offline local", offlineRouter.chat(LlmRequest(messages = listOf(ChatMessage("user", "hi")))).message.content)
+        assertEquals(0, cloudOffline.requests.size)
+
+        val cloudLocalOnly = ScriptedLlm(emptyList(), "cloud-proxy")
+        val fastLocalOnly = ScriptedLlm(listOf(textResponse("forced local")), "local-fast")
+        val localOnlyRouter = TieredLlmRouter(
+            fast = fastLocalOnly,
+            complex = ScriptedLlm(emptyList(), "local-complex"),
+            fastModelProvider = { "f" },
+            complexModelProvider = { "c" },
+            cloudProvider = cloudLocalOnly,
+            isOnline = { true },
+            routingModeProvider = { RoutingMode.LOCAL_ONLY },
+        )
+        assertEquals("forced local", localOnlyRouter.chat(LlmRequest(messages = listOf(ChatMessage("user", "hi")))).message.content)
+        assertEquals(0, cloudLocalOnly.requests.size)
+    }
+
+    @Test
+    fun cloudOnlyDoesNotFallBackToLocalAndNullCloudUsesLocal() = runBlocking {
+        class FailingCloud : LlmProvider {
+            override val providerName = "cloud-proxy"
+            override suspend fun chat(request: LlmRequest): LlmResponse =
+                throw LlmUnavailableException("cloud timeout")
+        }
+        val fastNever = ScriptedLlm(listOf(textResponse("should not run")), "local-fast")
+        val cloudOnlyRouter = TieredLlmRouter(
+            fast = fastNever,
+            complex = ScriptedLlm(emptyList(), "local-complex"),
+            fastModelProvider = { "f" },
+            complexModelProvider = { "c" },
+            cloudProvider = FailingCloud(),
+            isOnline = { true },
+            routingModeProvider = { RoutingMode.CLOUD_ONLY },
+        )
+        val ex = assertThrows(LlmUnavailableException::class.java) {
+            runBlocking {
+                cloudOnlyRouter.chat(LlmRequest(messages = listOf(ChatMessage("user", "hi"))))
+            }
+        }
+        assertTrue(ex.message.orEmpty().contains("cloud timeout"))
+        assertEquals(0, fastNever.requests.size)
+
+        val fastNullCloud = ScriptedLlm(listOf(textResponse("local fallback")), "local-fast")
+        val nullCloudRouter = TieredLlmRouter(
+            fast = fastNullCloud,
+            complex = ScriptedLlm(emptyList(), "local-complex"),
+            fastModelProvider = { "f" },
+            complexModelProvider = { "c" },
+            cloudProvider = null,
+            isOnline = { true },
+            routingModeProvider = { RoutingMode.CLOUD_ONLY },
+        )
+        assertEquals("local fallback", nullCloudRouter.chat(LlmRequest(messages = listOf(ChatMessage("user", "hi")))).message.content)
     }
 
     @Test

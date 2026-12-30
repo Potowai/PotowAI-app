@@ -19,10 +19,11 @@ object JsonExtraction {
     /** Remove ```json fences and <think>...</think> blocks (including unclosed). */
     fun stripNoise(raw: String): String {
         var s = raw.trim()
-        // Reasoning blocks (Qwen / Gemma thinking): drop closed and unclosed tails.
-        val thinkStart = s.indexOf("<think")
-        if (thinkStart >= 0) {
-            val thinkEnd = s.indexOf("</think>", thinkStart)
+        // Reasoning blocks (Qwen / Gemma thinking): drop all closed and unclosed tails.
+        while (true) {
+            val thinkStart = s.indexOf("<think", ignoreCase = true)
+            if (thinkStart < 0) break
+            val thinkEnd = s.indexOf("</think>", thinkStart, ignoreCase = true)
             s = if (thinkEnd >= 0) {
                 s.substring(0, thinkStart) + s.substring(thinkEnd + "</think>".length)
             } else {
