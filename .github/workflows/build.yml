@@ -15,7 +15,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Decode stable keystore
+        env:
+          POTOWAI_KEYSTORE_BASE64: ${{ secrets.POTOWAI_KEYSTORE_BASE64 }}
+        run: |
+          echo "$POTOWAI_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/potowai-release.jks"
+          echo POTOWAI_KEYSTORE_PATH=$RUNNER_TEMP/potowai-release.jks >> $GITHUB_ENV
       - name: Build and test
+        env:
+          POTOWAI_KEYSTORE_PASSWORD: ${{ secrets.POTOWAI_KEYSTORE_PASSWORD }}
         run: ./gradlew testDebugUnitTest assembleDebug --console=plain
       - name: Rename APK
         run: cp app/build/outputs/apk/debug/app-debug.apk PotowAI-${{ github.ref_name }}-debug.apk
