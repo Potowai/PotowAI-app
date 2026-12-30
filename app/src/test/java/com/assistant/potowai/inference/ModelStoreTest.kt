@@ -123,7 +123,7 @@ class ModelStoreTest {
 
     @Test
     fun embeddedProviderWithoutModelThrowsUnavailable() {
-        val provider = EmbeddedLlamaJniProvider(modelFileProvider = { null })
+        val provider = EmbeddedLlamaJniProvider(context = android.content.ContextWrapper(null), modelFileProvider = { null })
         assertThrows(LlmUnavailableException::class.java) {
             runBlocking {
                 provider.chat(
